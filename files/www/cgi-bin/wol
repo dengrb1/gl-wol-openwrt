@@ -1,0 +1,516 @@
+#!/bin/sh
+# GL-WOL: authenticated, zero-resident Wake-on-LAN control panel.
+# This CGI is executed by the dedicated unprivileged uhttpd instance.
+
+APP_DIR='/etc/gl-wol'
+STATE_DIR='/var/run/gl-wol'
+CLIENTS_FILE="$APP_DIR/clients.conf"
+AUTH_FILE="$APP_DIR/auth.conf"
+SESSIONS_DIR="$STATE_DIR/sessions"
+RATE_DIR="$STATE_DIR/rate"
+AUDIT_FILE="$STATE_DIR/audit.log"
+SESSION_SECONDS=14400
+
+umask 077
+mkdir -p "$SESSIONS_DIR" "$RATE_DIR" 2>/dev/null || exit 1
+[ -f "$CLIENTS_FILE" ] || printf '%s\n' '# name|mac|interface' > "$CLIENTS_FILE"
+
+now() { date +%s; }
+
+random_hex() {
+    # 2 hex characters for every requested byte.
+    dd if=/dev/urandom bs=1 count="$1" 2>/dev/null | hexdump -v -e '/1 "%02x"'
+}
+
+header() {
+    printf '%s\r\n' 'Content-Type: text/html; charset=utf-8'
+    printf '%s\r\n' 'Cache-Control: no-store, max-age=0'
+    printf '%s\r\n' 'Pragma: no-cache'
+    printf '%s\r\n' 'X-Content-Type-Options: nosniff'
+    printf '%s\r\n' 'X-Frame-Options: DENY'
+    printf '%s\r\n' 'Referrer-Policy: no-referrer'
+    printf '%s\r\n' "Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+}
+
+redirect_home() {
+    printf '%s\r\n' 'Status: 303 See Other'
+    printf '%s\r\n' 'Location: /cgi-bin/wol'
+    printf '%s\r\n' 'Cache-Control: no-store'
+    printf '\r\n'
+    exit 0
+}
+
+html_escape() {
+    # Device names are also validated before storage; escape again on output.
+    printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g' -e 's/"/\&quot;/g' -e "s/'/\&#39;/g"
+}
+
+page_start() {
+    title="$1"
+    header
+    printf '\r\n'
+    cat <<EOF
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title}</title><style>
+:root{color-scheme:light;font-family:system-ui,-apple-system,"Segoe UI",sans-serif;background:#eef3f0;color:#17251f}*{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;place-items:center;padding:24px;background:#eef3f0}.shell{width:min(820px,100%);background:#fff;border:1px solid #d6e1da;border-radius:8px;padding:28px;box-shadow:0 16px 42px #203a2a18}h1{font-size:1.45rem;line-height:1.2;margin:0 0 6px;color:#143c2f}h2{font-size:1rem;margin:0 0 12px;color:#28604d}p{color:#53665d;line-height:1.55}.sub{margin-top:0;color:#657970}.notice{border:1px solid #96c8af;background:#edf8f1;color:#1e5b3d;padding:10px 12px;border-radius:6px}.error{border-color:#e3aaaf;background:#fff2f3;color:#8c2937}label{display:block;margin:14px 0 6px;color:#3b5448;font-size:.9rem;font-weight:650}input{width:100%;padding:11px 12px;border-radius:6px;border:1px solid #b8c9be;background:#fff;color:#17251f;font:inherit}input:focus{outline:2px solid #5e95d8;outline-offset:1px;border-color:#5e95d8}button{cursor:pointer;border:1px solid #205f4a;border-radius:6px;padding:10px 14px;font:inherit;font-weight:700;background:#216a52;color:#fff}button:hover{background:#174f3e}button:focus-visible,summary:focus-visible{outline:2px solid #5e95d8;outline-offset:2px}button.danger{background:#a43d49;border-color:#a43d49}button.danger:hover{background:#842d39}.row{display:flex;gap:12px;align-items:end;flex-wrap:wrap}.row>*{flex:1}.row .compact{flex:0 0 auto}.clients{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:12px;margin:18px 0}.card{background:#f8fbf9;border:1px solid #d7e4dc;border-radius:8px;padding:16px;border-top:3px solid #4b9075}.card strong{color:#1d4939}.mac{font:ui-monospace,SFMono-Regular,Consolas,monospace;color:#446c9e;font-size:.87rem;margin:8px 0 14px}.card form{display:inline}.card .edit-form{display:block;margin-top:10px}.card .edit-form .row{align-items:end}.card .edit-form button{width:100%}details{margin-top:14px;border-top:1px solid #d7e4dc;padding-top:10px}summary{color:#28604d;cursor:pointer;font-weight:700}.footer{font-size:.8rem;margin-top:22px;color:#718278}.login{max-width:420px}.split{border:0;border-top:1px solid #dbe5df;margin:24px 0}.muted{font-size:.85rem;color:#718278}.full{width:100%}.topbar{align-items:center}.topbar h1:before{content:"W";display:inline-grid;place-items:center;width:28px;height:28px;margin-right:9px;border-radius:4px;background:#216a52;color:#fff;font-size:.82rem;vertical-align:2px}@media(max-width:520px){.shell{padding:20px}body{padding:12px}.row .compact{flex:1 1 100%}.card form{display:block;margin-top:8px}.card form button{width:100%}}
+</style><style>
+/* Liquid Glass-inspired chrome: keep data surfaces crisp and readable. */
+:root {
+    --bg: #eef3f8;
+    --surface: rgba(255,255,255,.86);
+    --surface-solid: #ffffff;
+    --surface-muted: #f5f8fb;
+    --text: #18232d;
+    --text-muted: #607080;
+    --line: rgba(42,65,82,.14);
+    --line-strong: rgba(42,65,82,.22);
+    --accent: #27755f;
+    --accent-dark: #17533f;
+    --accent-blue: #386f9d;
+    --danger: #b04b51;
+    --glass: rgba(255,255,255,.66);
+    --glass-line: rgba(255,255,255,.74);
+    --shadow: 0 22px 54px rgba(32,55,76,.12), 0 2px 6px rgba(32,55,76,.08);
+    --blur: 22px;
+    --radius-xl: 24px;
+    --radius-lg: 18px;
+    --radius-md: 12px;
+}
+@media (prefers-color-scheme: dark) {
+    :root {
+        --bg: #12191f;
+        --surface: rgba(28,37,45,.88);
+        --surface-solid: #1d2730;
+        --surface-muted: #182129;
+        --text: #f1f5f7;
+        --text-muted: #aab8c2;
+        --line: rgba(235,244,248,.13);
+        --line-strong: rgba(235,244,248,.24);
+        --accent: #79c9a6;
+        --accent-dark: #a7e5c7;
+        --accent-blue: #91c5ef;
+        --danger: #ff9b9e;
+        --glass: rgba(26,36,44,.72);
+        --glass-line: rgba(235,244,248,.18);
+        --shadow: 0 24px 60px rgba(0,0,0,.34), 0 2px 8px rgba(0,0,0,.2);
+    }
+}
+html { background: var(--bg); }
+body {
+    min-height: 100vh;
+    padding: clamp(16px, 3vw, 44px);
+    display: grid;
+    place-items: start center;
+    background: var(--bg);
+    color: var(--text);
+}
+body::before {
+    content: "";
+    position: fixed;
+    inset: 0;
+    pointer-events: none;
+    opacity: .38;
+    background-image: linear-gradient(rgba(70,102,127,.045) 1px, transparent 1px), linear-gradient(90deg, rgba(70,102,127,.045) 1px, transparent 1px);
+    background-size: 32px 32px;
+    mask-image: linear-gradient(to bottom, #000, transparent 82%);
+}
+.shell {
+    position: relative;
+    z-index: 1;
+    width: min(1080px, 100%);
+    padding: 0;
+    background: transparent;
+    border: 0;
+    box-shadow: none;
+}
+.shell > section {
+    padding: clamp(18px, 2.7vw, 30px);
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-lg);
+    box-shadow: 0 8px 26px rgba(32,55,76,.06);
+}
+.glass-chrome, .topbar, .status-strip {
+    background: linear-gradient(135deg, rgba(255,255,255,.38), transparent 46%), var(--glass);
+    border: 1px solid var(--glass-line);
+    box-shadow: var(--shadow), inset 0 1px 0 rgba(255,255,255,.66);
+    -webkit-backdrop-filter: blur(var(--blur)) saturate(1.28);
+    backdrop-filter: blur(var(--blur)) saturate(1.28);
+}
+.topbar {
+    margin-bottom: 16px;
+    padding: 14px 16px;
+    border-radius: var(--radius-xl);
+}
+.topbar h1 { margin-bottom: 3px; }
+.topbar h1:before {
+    width: 34px;
+    height: 34px;
+    margin-right: 10px;
+    border-radius: 11px;
+    background: var(--accent);
+    box-shadow: inset 0 1px 0 rgba(255,255,255,.42), 0 4px 12px rgba(39,117,95,.2);
+    color: #fff;
+    font-size: .9rem;
+}
+.eyebrow {
+    display: inline-block;
+    margin-bottom: 12px;
+    color: var(--accent-blue);
+    font-size: .7rem;
+    font-weight: 800;
+    letter-spacing: .12em;
+    text-transform: uppercase;
+}
+.status-strip {
+    display: flex;
+    align-items: center;
+    gap: 11px;
+    margin-bottom: 18px;
+    padding: 12px 15px;
+    border-radius: var(--radius-md);
+}
+.status-strip strong { display: block; font-size: .92rem; }
+.status-strip span:not(.status-dot):not(.status-chip) { display: block; margin-top: 2px; color: var(--text-muted); font-size: .79rem; }
+.status-dot { width: 9px; height: 9px; flex: 0 0 auto; border-radius: 50%; background: #36a877; box-shadow: 0 0 0 4px rgba(54,168,119,.14); }
+.status-chip { margin-left: auto; padding: 4px 9px; border: 1px solid var(--line); border-radius: 999px; color: var(--accent); font-size: .72rem; font-weight: 800; letter-spacing: .06em; }
+h1, h2 { color: var(--text); }
+h1 { font-size: clamp(1.42rem, 2.6vw, 1.85rem); letter-spacing: -.02em; }
+h2 { margin-bottom: 15px; font-size: 1.02rem; }
+p { color: var(--text-muted); }
+.sub, .muted { color: var(--text-muted); }
+.clients { grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px; margin: 0; }
+.card { padding: 17px; background: var(--surface-solid); border: 1px solid var(--line); border-top: 3px solid var(--accent); border-radius: var(--radius-md); box-shadow: 0 8px 20px rgba(32,55,76,.055); }
+.card strong { color: var(--text); font-size: 1rem; }
+.mac { color: var(--accent-blue); }
+.card form { margin-right: 5px; }
+button { min-height: 42px; border: 1px solid var(--accent); border-radius: var(--radius-md); background: var(--accent); box-shadow: 0 6px 14px rgba(39,117,95,.16), inset 0 1px 0 rgba(255,255,255,.24); transition: transform .16s ease, background .16s ease, box-shadow .16s ease; }
+button:hover { background: var(--accent-dark); transform: translateY(-1px); box-shadow: 0 8px 18px rgba(39,117,95,.22); }
+button:active { transform: translateY(0); }
+button.danger { background: transparent; border-color: rgba(176,75,81,.45); color: var(--danger); box-shadow: none; }
+button.danger:hover { background: rgba(176,75,81,.1); border-color: var(--danger); }
+input { min-height: 44px; border: 1px solid var(--line-strong); border-radius: var(--radius-md); background: var(--surface-solid); color: var(--text); }
+input::placeholder { color: var(--text-muted); opacity: .72; }
+input:focus { outline: 3px solid rgba(56,111,157,.25); border-color: var(--accent-blue); }
+label { color: var(--text-muted); }
+.split { border-top-color: var(--line); margin: 20px 0; }
+details { border-top-color: var(--line); }
+summary { color: var(--accent-blue); }
+.footer { color: var(--text-muted); }
+.login { max-width: 480px; margin: 8vh auto 0; }
+.login h1 { font-size: 2rem; }
+.login .sub { margin-bottom: 22px; }
+.login button.full { margin-top: 9px; }
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+    .glass-chrome, .topbar, .status-strip { background: var(--surface-solid); -webkit-backdrop-filter: none; backdrop-filter: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { animation-duration: .001ms !important; animation-iteration-count: 1 !important; scroll-behavior: auto !important; transition-duration: .001ms !important; }
+}
+@media (forced-colors: active) {
+    .glass-chrome, .topbar, .status-strip, .shell > section { background: Canvas; border: 1px solid ButtonText; box-shadow: none; }
+    button, button.danger { color: ButtonText; background: ButtonFace; border-color: ButtonText; }
+}
+@media (max-width: 620px) {
+    body { padding: 12px; }
+    .shell > section { padding: 18px; }
+    .topbar { padding: 13px; }
+    .topbar .compact { flex: 0 0 auto; }
+    .status-strip { align-items: flex-start; }
+    .status-chip { margin-left: auto; }
+    .card form { display: block; margin: 8px 0 0; }
+    .card form button { width: 100%; }
+    .login { margin-top: 4vh; }
+}
+</style></head><body><main class="shell">
+EOF
+}
+
+page_end() {
+    cat <<'EOF'
+</main></body></html>
+EOF
+}
+
+render_error_page() {
+    page_start 'GL-WOL'
+    printf '<h1>GL-WOL</h1><p class="notice error">%s</p>' "$(html_escape "$1")"
+    page_end
+    exit 0
+}
+
+require_https() {
+    case "${HTTPS:-}" in
+        on|1) return 0 ;;
+    esac
+    # Cloudflare terminates public TLS before its loopback-only HTTP origin.
+    # A ZeroTier/Tailscale link is already encrypted, but this service keeps
+    # HTTPS enabled so passwords are also protected from local diagnostics.
+    render_error_page '为防止凭据泄露，此控制台只接受 HTTPS 连接。'
+}
+
+read_body() {
+    BODY=''
+    [ "${REQUEST_METHOD:-GET}" = 'POST' ] || return 0
+    case "${CONTENT_LENGTH:-}" in
+        ''|*[!0-9]*) return 1 ;;
+    esac
+    [ "$CONTENT_LENGTH" -le 4096 ] || return 1
+    BODY="$(dd bs=1 count="$CONTENT_LENGTH" 2>/dev/null)"
+}
+
+url_decode() {
+    # Input remains data: it is never evaluated by the shell.
+    value="$(printf '%s' "$1" | tr '+' ' ' | sed 's/%/\\x/g')"
+    printf '%b' "$value"
+}
+
+param() {
+    key="$1"
+    raw="$(printf '%s' "$BODY" | awk -F '&' -v wanted="$key" '{ for (i=1;i<=NF;i++) { p=index($i,"="); if (p>0 && substr($i,1,p-1)==wanted) { print substr($i,p+1); exit } } }')"
+    url_decode "$raw"
+}
+
+auth_value() {
+    sed -n "s/^$1=//p" "$AUTH_FILE" 2>/dev/null | head -n 1
+}
+
+valid_hex() {
+    [ "${#1}" -eq "$2" ] && printf '%s' "$1" | grep -Eq "^[0-9a-f]{$2}$"
+}
+
+valid_mac() {
+    printf '%s\n' "$1" | grep -Eq '^[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}$'
+}
+
+valid_name() {
+    [ "${#1}" -ge 1 ] && [ "${#1}" -le 48 ] || return 1
+    stripped="$(printf '%s' "$1" | tr -d '\r\n|\\')"
+    [ "$stripped" = "$1" ]
+}
+
+valid_password() {
+    [ "${#1}" -ge 16 ] && [ "${#1}" -le 128 ] || return 1
+    printf '%s' "$1" | grep -Eq '^[A-Za-z0-9!@#%_=+.,:-]+$' || return 1
+    printf '%s' "$1" | grep -q '[A-Z]' || return 1
+    printf '%s' "$1" | grep -q '[a-z]' || return 1
+    printf '%s' "$1" | grep -q '[0-9]' || return 1
+    printf '%s' "$1" | grep -q '[!@#%_=+.,:-]' || return 1
+}
+
+client_exists() {
+    awk -F '|' -v wanted="$1" '$1 !~ /^#/ && $2 == wanted { found=1 } END { exit !found }' "$CLIENTS_FILE" 2>/dev/null
+}
+
+client_exists_other_than() {
+    awk -F '|' -v wanted="$1" -v original="$2" '$1 !~ /^#/ && $2 == wanted && $2 != original { found=1 } END { exit !found }' "$CLIENTS_FILE" 2>/dev/null
+}
+
+get_session() {
+    SESSION_ID="$(printf '%s' "${HTTP_COOKIE:-}" | tr ';' '\n' | sed -n 's/^[[:space:]]*wol_sid=//p' | head -n 1)"
+    valid_hex "$SESSION_ID" 64 || return 1
+    [ -f "$SESSIONS_DIR/$SESSION_ID" ] || return 1
+    IFS=' ' read -r SESSION_EXPIRY SESSION_CSRF < "$SESSIONS_DIR/$SESSION_ID"
+    valid_hex "$SESSION_CSRF" 32 || return 1
+    case "$SESSION_EXPIRY" in ''|*[!0-9]*) return 1 ;; esac
+    if [ "$(now)" -ge "$SESSION_EXPIRY" ]; then
+        rm -f "$SESSIONS_DIR/$SESSION_ID"
+        return 1
+    fi
+    return 0
+}
+
+require_session() {
+    get_session || { render_login '登录已过期，请重新登录。'; exit 0; }
+}
+
+csrf_ok() {
+    submitted="$1"
+    valid_hex "$submitted" 32 && [ "$submitted" = "$SESSION_CSRF" ]
+}
+
+remote_key() {
+    printf '%s' "${REMOTE_ADDR:-unknown}" | tr -cd 'A-Za-z0-9._:-'
+}
+
+rate_allow() {
+    bucket="$1"
+    limit="$2"
+    period="$3"
+    key="$(remote_key)"
+    [ -n "$key" ] || key='unknown'
+    file="$RATE_DIR/$bucket.$key"
+    current="$(now)"
+    start=0 count=0
+    [ -f "$file" ] && IFS=' ' read -r start count < "$file"
+    case "$start:$count" in *[!0-9:]*|:) start=0; count=0 ;; esac
+    if [ $((current - start)) -ge "$period" ]; then start="$current"; count=0; fi
+    [ "$count" -lt "$limit" ] || return 1
+    tmp="$file.$$"
+    printf '%s %s\n' "$start" $((count + 1)) > "$tmp" && mv "$tmp" "$file"
+}
+
+audit_wake() {
+    stamp="$(date '+%Y-%m-%dT%H:%M:%S%z')"
+    printf '%s %s %s\n' "$stamp" "$(remote_key)" "$1" >> "$AUDIT_FILE"
+    # Keep audit data in tmpfs and bounded to 128 records.
+    if [ "$(wc -l < "$AUDIT_FILE" 2>/dev/null)" -gt 128 ]; then
+        tail -n 128 "$AUDIT_FILE" > "$AUDIT_FILE.$$" && mv "$AUDIT_FILE.$$" "$AUDIT_FILE"
+    fi
+}
+
+set_password() {
+    password="$1"
+    salt="$(random_hex 8)"
+    hash="$(printf '%s' "$password" | openssl passwd -6 -salt "$salt" -stdin 2>/dev/null)" || return 1
+    [ -n "$hash" ] || return 1
+    tmp="$AUTH_FILE.$$"
+    {
+        printf '%s\n' 'username=admin'
+        printf 'salt=%s\n' "$salt"
+        printf 'password_hash=%s\n' "$hash"
+    } > "$tmp" && chmod 600 "$tmp" && mv "$tmp" "$AUTH_FILE"
+}
+
+render_login() {
+    message="$1"
+    page_start 'GL-WOL 登录'
+    cat <<'EOF'
+<section class="login"><span class="eyebrow">Private network tool</span><h1>GL-WOL</h1><p class="sub">安全的 Wake-on-LAN 控制台</p>
+EOF
+    [ -z "$message" ] || printf '<p class="notice error">%s</p>\n' "$(html_escape "$message")"
+    cat <<'EOF'
+<form method="post" action="/cgi-bin/wol" autocomplete="off"><input type="hidden" name="action" value="login"><label>用户名</label><input name="username" value="admin" autocomplete="username" maxlength="24" required autofocus><label>密码</label><input type="password" name="password" autocomplete="current-password" minlength="16" maxlength="128" required><p class="muted">会话四小时后自动失效。</p><button class="full" type="submit">安全登录</button></form></section>
+EOF
+    page_end
+}
+
+render_dashboard() {
+    page_start 'GL-WOL 控制台'
+    printf '<div class="row topbar"><div><h1>GL-WOL</h1><p class="sub">按需唤醒 · 私有网络服务</p></div><form class="compact" method="post" action="/cgi-bin/wol"><input type="hidden" name="action" value="logout"><input type="hidden" name="csrf" value="%s"><button class="danger" type="submit">退出</button></form></div><div class="status-strip" role="status"><span class="status-dot" aria-hidden="true"></span><div><strong>安全通道在线</strong><span>ZeroTier / Tailscale 私有网络</span></div><span class="status-chip">HTTPS</span></div>' "$SESSION_CSRF"
+    cat <<EOF
+<section><h2>已登记设备</h2><div class="clients">
+EOF
+    found=0
+    while IFS='|' read -r name mac iface; do
+        case "$name" in ''|'#'*) continue ;; esac
+        valid_name "$name" && valid_mac "$mac" && [ "$iface" = 'br-lan' ] || continue
+        found=1
+        safe_name="$(html_escape "$name")"
+        printf '<article class="card"><strong>%s</strong><div class="mac">%s</div><form method="post" action="/cgi-bin/wol"><input type="hidden" name="action" value="wake"><input type="hidden" name="csrf" value="%s"><input type="hidden" name="mac" value="%s"><button type="submit">发送唤醒包</button></form><form method="post" action="/cgi-bin/wol"><input type="hidden" name="action" value="delete"><input type="hidden" name="csrf" value="%s"><input type="hidden" name="mac" value="%s"><button class="danger" type="submit">删除</button></form><details><summary>编辑设备</summary><form class="edit-form" method="post" action="/cgi-bin/wol"><input type="hidden" name="action" value="update"><input type="hidden" name="csrf" value="%s"><input type="hidden" name="original_mac" value="%s"><div class="row"><div><label>设备名称</label><input name="name" maxlength="48" value="%s" required></div><div><label>MAC 地址</label><input name="mac" inputmode="text" pattern="[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}" value="%s" required></div><div class="compact"><label>&nbsp;</label><button type="submit">保存</button></div></div></form></details></article>\n' "$safe_name" "$mac" "$SESSION_CSRF" "$mac" "$SESSION_CSRF" "$mac" "$SESSION_CSRF" "$mac" "$safe_name" "$mac"
+    done < "$CLIENTS_FILE"
+    [ "$found" -eq 1 ] || printf '<p class="muted">尚未登记设备。请在下方添加 MAC 地址。</p>'
+    cat <<EOF
+</div></section><hr class="split"><section><h2>添加设备</h2><form method="post" action="/cgi-bin/wol"><input type="hidden" name="action" value="add"><input type="hidden" name="csrf" value="$SESSION_CSRF"><div class="row"><div><label>设备名称</label><input name="name" maxlength="48" placeholder="例如：书房电脑" required></div><div><label>MAC 地址</label><input name="mac" inputmode="text" pattern="[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}" placeholder="AA:BB:CC:DD:EE:FF" required></div><div class="compact"><label>&nbsp;</label><button type="submit">添加</button></div></div></form><p class="muted">仅发送到 LAN 网桥 br-lan；请先在目标设备 BIOS/网卡中开启 Wake-on-LAN。</p></section><hr class="split"><section><h2>修改控制台密码</h2><form method="post" action="/cgi-bin/wol"><input type="hidden" name="action" value="password"><input type="hidden" name="csrf" value="$SESSION_CSRF"><div class="row"><div><label>当前密码</label><input type="password" name="current_password" autocomplete="current-password" minlength="16" maxlength="128" required></div><div><label>新密码（至少 16 位且含四类字符）</label><input type="password" name="new_password" autocomplete="new-password" minlength="16" maxlength="128" required></div><div class="compact"><label>&nbsp;</label><button type="submit">更新密码</button></div></div></form><p class="muted">允许字符：英文、数字和 ! @ # % _ = + . , : - 。修改后会立即使所有现有会话失效。</p></section><p class="footer">仅通过已配置的 ZeroTier 或 Tailscale 私有网络访问；路由器管理端口和 SSH 不会暴露到公网。</p>
+EOF
+    page_end
+}
+
+handle_login() {
+    username="$(param username)"
+    password="$(param password)"
+    auth_user="$(auth_value username)"
+    salt="$(auth_value salt)"
+    expected="$(auth_value password_hash)"
+    [ "$username" = "$auth_user" ] && valid_password "$password" || { render_login '用户名或密码错误。'; exit 0; }
+    actual="$(printf '%s' "$password" | openssl passwd -6 -salt "$salt" -stdin 2>/dev/null)"
+    [ -n "$actual" ] && [ "$actual" = "$expected" ] || { render_login '用户名或密码错误。'; exit 0; }
+    sid="$(random_hex 32)"; csrf="$(random_hex 16)"; expiry=$(( $(now) + SESSION_SECONDS ))
+    valid_hex "$sid" 64 && valid_hex "$csrf" 32 || { render_login '随机数生成失败，请重试。'; exit 0; }
+    printf '%s %s\n' "$expiry" "$csrf" > "$SESSIONS_DIR/$sid" || { render_login '无法创建会话，请重试。'; exit 0; }
+    printf '%s\r\n' 'Status: 303 See Other'
+    printf '%s\r\n' 'Location: /cgi-bin/wol'
+    printf 'Set-Cookie: wol_sid=%s; Path=/cgi-bin/wol; Max-Age=%s; HttpOnly; Secure; SameSite=Strict\r\n' "$sid" "$SESSION_SECONDS"
+    printf '%s\r\n\r\n' 'Cache-Control: no-store'
+    exit 0
+}
+
+handle_wake() {
+    require_session
+    csrf_ok "$(param csrf)" || { render_error_page '无效的请求保护令牌。'; }
+    rate_allow "wake.$SESSION_ID" 20 300 || { render_error_page '唤醒请求过多，请稍后再试。'; }
+    mac="$(param mac)"
+    valid_mac "$mac" && client_exists "$mac" || { render_error_page '设备不存在或 MAC 地址无效。'; }
+    # This helper sends only a UDP broadcast magic packet.  It needs no root
+    # privileges, raw socket, shell expansion or router-control API access.
+    /usr/libexec/gl-wol/wol-send "$mac" >/dev/null 2>&1 || { render_error_page '发送失败。请确认设备 MAC 地址和 LAN 网桥。'; }
+    audit_wake "$mac"
+    redirect_home
+}
+
+handle_add() {
+    require_session
+    csrf_ok "$(param csrf)" || { render_error_page '无效的请求保护令牌。'; }
+    name="$(param name)"; mac="$(param mac)"
+    valid_name "$name" && valid_mac "$mac" || { render_error_page '设备名称或 MAC 地址格式无效。'; }
+    client_exists "$mac" && { render_error_page '该 MAC 地址已登记。'; }
+    printf '%s|%s|br-lan\n' "$name" "$mac" >> "$CLIENTS_FILE" || { render_error_page '无法保存设备。'; }
+    redirect_home
+}
+
+handle_delete() {
+    require_session
+    csrf_ok "$(param csrf)" || { render_error_page '无效的请求保护令牌。'; }
+    mac="$(param mac)"
+    valid_mac "$mac" || { render_error_page 'MAC 地址无效。'; }
+    tmp="$CLIENTS_FILE.$$"
+    awk -F '|' -v wanted="$mac" '$1 ~ /^#/ || $2 != wanted { print }' "$CLIENTS_FILE" > "$tmp" && mv "$tmp" "$CLIENTS_FILE" || { rm -f "$tmp"; render_error_page '无法删除设备。'; }
+    redirect_home
+}
+
+handle_update() {
+    require_session
+    csrf_ok "$(param csrf)" || { render_error_page '无效的请求保护令牌。'; }
+    original_mac="$(param original_mac)"; name="$(param name)"; mac="$(param mac)"
+    valid_mac "$original_mac" && valid_name "$name" && valid_mac "$mac" || { render_error_page '设备名称或 MAC 地址格式无效。'; }
+    client_exists "$original_mac" || { render_error_page '要编辑的设备不存在。'; }
+    client_exists_other_than "$mac" "$original_mac" && { render_error_page '该 MAC 地址已登记。'; }
+    tmp="$CLIENTS_FILE.$$"
+    awk -F '|' -v original="$original_mac" -v new_name="$name" -v new_mac="$mac" '$1 ~ /^#/ { print; next } $2 == original { print new_name "|" new_mac "|br-lan"; next } { print }' "$CLIENTS_FILE" > "$tmp" && mv "$tmp" "$CLIENTS_FILE" || { rm -f "$tmp"; render_error_page '无法保存设备。'; }
+    redirect_home
+}
+
+handle_password() {
+    require_session
+    csrf_ok "$(param csrf)" || { render_error_page '无效的请求保护令牌。'; }
+    current="$(param current_password)"; new="$(param new_password)"
+    valid_password "$current" && valid_password "$new" || { render_error_page '密码长度或字符不符合要求。'; }
+    salt="$(auth_value salt)"; expected="$(auth_value password_hash)"
+    actual="$(printf '%s' "$current" | openssl passwd -6 -salt "$salt" -stdin 2>/dev/null)"
+    [ "$actual" = "$expected" ] || { render_error_page '当前密码错误。'; }
+    set_password "$new" || { render_error_page '无法更新密码。'; }
+    # A password change is a security boundary: revoke every existing session
+    # rather than leaving a stolen cookie usable until its natural expiry.
+    rm -f "$SESSIONS_DIR"/*
+    printf '%s\r\n' 'Status: 303 See Other'
+    printf '%s\r\n' 'Location: /cgi-bin/wol'
+    printf '%s\r\n' 'Set-Cookie: wol_sid=; Path=/cgi-bin/wol; Max-Age=0; HttpOnly; Secure; SameSite=Strict'
+    printf '%s\r\n\r\n' 'Cache-Control: no-store'
+    exit 0
+}
+
+handle_logout() {
+    require_session
+    csrf_ok "$(param csrf)" || { render_error_page '无效的请求保护令牌。'; }
+    rm -f "$SESSIONS_DIR/$SESSION_ID"
+    printf '%s\r\n' 'Status: 303 See Other'
+    printf '%s\r\n' 'Location: /cgi-bin/wol'
+    printf '%s\r\n' 'Set-Cookie: wol_sid=; Path=/cgi-bin/wol; Max-Age=0; HttpOnly; Secure; SameSite=Strict'
+    printf '%s\r\n\r\n' 'Cache-Control: no-store'
+    exit 0
+}
+
+require_https
+if ! read_body; then render_error_page '请求体无效或过大。'; fi
+if [ "${REQUEST_METHOD:-GET}" = 'POST' ]; then
+    case "$(param action)" in
+        login) handle_login ;;
+        wake) handle_wake ;;
+        add) handle_add ;;
+        delete) handle_delete ;;
+        update) handle_update ;;
+        password) handle_password ;;
+        logout) handle_logout ;;
+        *) render_error_page '未知操作。' ;;
+    esac
+fi
+get_session && render_dashboard || render_login ''

@@ -1,0 +1,93 @@
+#!/bin/sh
+
+APP_DIR='/etc/gl-wol'
+AUTH_FILE="$APP_DIR/auth.conf"
+INITIAL_FILE="$APP_DIR/initial-password"
+TLS_DIR="$APP_DIR/tls"
+STATE_DIR='/var/run/gl-wol'
+
+ensure_user() {
+	grep -q '^wol:' /etc/group 2>/dev/null || addgroup -S wol >/dev/null 2>&1 || addgroup wol >/dev/null 2>&1 || return 1
+	grep -q '^wol:' /etc/passwd 2>/dev/null && return 0
+	adduser -S -D -H -h /var/empty -s /bin/false -G wol wol >/dev/null 2>&1 && return 0
+	return 1
+}
+
+valid_password() {
+	[ "${#1}" -ge 16 ] && [ "${#1}" -le 128 ] || return 1
+	printf '%s' "$1" | grep -Eq '^[A-Za-z0-9!@#%_=+.,:-]+$' || return 1
+	printf '%s' "$1" | grep -q '[A-Z]' || return 1
+	printf '%s' "$1" | grep -q '[a-z]' || return 1
+	printf '%s' "$1" | grep -q '[0-9]' || return 1
+	printf '%s' "$1" | grep -q '[!@#%_=+.,:-]' || return 1
+}
+
+random_password() {
+	while :; do
+		candidate="$(openssl rand -base64 48 2>/dev/null | tr -dc 'A-Za-z0-9!@#%_=+.,:-' | head -c 28)"
+		valid_password "$candidate" && { printf '%s' "$candidate"; return 0; }
+	done
+}
+
+write_password() {
+	password="$1"
+	valid_password "$password" || return 1
+	salt="$(openssl rand -hex 8 2>/dev/null)" || return 1
+	hash="$(printf '%s' "$password" | openssl passwd -6 -salt "$salt" -stdin 2>/dev/null)" || return 1
+	[ -n "$hash" ] || return 1
+	umask 077
+	{
+		printf '%s\n' 'username=admin'
+		printf 'salt=%s\n' "$salt"
+		printf 'password_hash=%s\n' "$hash"
+	} > "$AUTH_FILE.new" || return 1
+	chown wol:wol "$AUTH_FILE.new" && chmod 600 "$AUTH_FILE.new" && mv "$AUTH_FILE.new" "$AUTH_FILE"
+}
+
+setup() {
+	ensure_user || { echo 'Cannot create the wol service account.' >&2; return 1; }
+	umask 077
+	mkdir -p "$APP_DIR" "$TLS_DIR" "$STATE_DIR/sessions" "$STATE_DIR/rate" || return 1
+	[ -f "$APP_DIR/clients.conf" ] || printf '%s\n' '# name|mac|interface' > "$APP_DIR/clients.conf"
+	chown wol:wol "$APP_DIR" "$TLS_DIR" "$STATE_DIR" "$STATE_DIR/sessions" "$STATE_DIR/rate" "$APP_DIR/clients.conf" || return 1
+	[ ! -e "$AUTH_FILE" ] || chown wol:wol "$AUTH_FILE" || return 1
+	[ ! -e "$TLS_DIR/app.key" ] || chown wol:wol "$TLS_DIR/app.key" || return 1
+	[ ! -e "$TLS_DIR/app.crt" ] || chown wol:wol "$TLS_DIR/app.crt" || return 1
+	[ ! -e "$INITIAL_FILE" ] || { chown root:root "$INITIAL_FILE" && chmod 600 "$INITIAL_FILE"; } || return 1
+	chmod 700 "$APP_DIR" "$TLS_DIR" "$STATE_DIR" "$STATE_DIR/sessions" "$STATE_DIR/rate" || return 1
+	chmod 600 "$APP_DIR/clients.conf" || return 1
+	if [ ! -s "$AUTH_FILE" ]; then
+		password="$(random_password)" || return 1
+		write_password "$password" || return 1
+		(umask 077; printf '%s\n' "$password" > "$INITIAL_FILE") || return 1
+		chown root:root "$INITIAL_FILE" && chmod 600 "$INITIAL_FILE"
+		echo "GL-WOL initial password created. Run: gl-wolctl show-initial-password"
+	fi
+	if [ ! -s "$TLS_DIR/app.key" ] || [ ! -s "$TLS_DIR/app.crt" ]; then
+		openssl req -x509 -newkey rsa:2048 -sha256 -nodes -keyout "$TLS_DIR/app.key" -out "$TLS_DIR/app.crt" -subj '/CN=gl-wol' -days 3650 >/dev/null 2>&1 || return 1
+		chown wol:wol "$TLS_DIR/app.key" "$TLS_DIR/app.crt" || return 1
+		chmod 600 "$TLS_DIR/app.key" && chmod 644 "$TLS_DIR/app.crt" || return 1
+	fi
+}
+
+set_password() {
+	if [ -t 0 ]; then
+		printf 'New GL-WOL password: ' >&2; stty -echo
+		IFS= read -r password; stty echo; printf '\n' >&2
+	else
+		IFS= read -r password
+	fi
+	write_password "$password" || { echo 'Password must be 16-128 permitted characters with upper, lower, digit, and symbol.' >&2; return 1; }
+	rm -f "$INITIAL_FILE" "$STATE_DIR/sessions"/*
+	echo 'Password updated; all sessions were revoked.'
+}
+
+case "$1" in
+	setup) setup ;;
+	show-initial-password) [ -s "$INITIAL_FILE" ] && cat "$INITIAL_FILE" || { echo 'No initial password is stored.' >&2; exit 1; } ;;
+	set-password) set_password ;;
+	*)
+		echo 'Usage: gl-wolctl {setup|show-initial-password|set-password}' >&2
+		exit 2
+		;;
+esac
