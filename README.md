@@ -15,8 +15,8 @@ GL-BE6500 这类 aarch64 路由器，也尽量照顾 OpenWrt 19.07 及更新版�
   socket；发送结束立即退出。
 - 默认不启动 `cloudflared`、Tailscale 或其他公网隧道。ZeroTier/Tailscale
   的内存开销由它们各自的 OpenWrt 服务决定，GL-WOL 本身不重复启动它们。
-- 登录限速、CSRF、严格 MAC 校验、Secure/HttpOnly/SameSite cookie、请求体
-  上限、安全响应头，以及修改密码时撤销全部会话。
+- CSRF、严格 MAC 校验、Secure/HttpOnly/SameSite cookie、请求体上限、安全
+  响应头、唤醒请求限速，以及修改密码时撤销全部会话。
 - 不依赖 LuCI；只有 `uhttpd`、OpenSSL 工具和 OpenWrt 基础 BusyBox 命令。
 
 ## 安装
@@ -116,6 +116,9 @@ Token 只应存在于路由器的 root-owned 文件中；不要把它粘贴到 i
 /etc/init.d/gl-wol-cloudflared disable
 /etc/init.d/gl-wol-cloudflared stop
 ```
+
+若 Cloudflare hostname 面向 Internet，请再使用 Cloudflare Access 或等效的
+身份验证策略。应用密码是第二道防线，但不应单独承担公网入口的访问控制。
 
 ## 目录与兼容性
 
