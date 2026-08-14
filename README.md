@@ -32,6 +32,19 @@ make package/gl-wol/compile V=s
 产物位于 SDK 的 `bin/` 目录。不要把 `.ipk`、SDK 输出或目标二进制提交到
 Git；它们已在 `.gitignore` 中排除。
 
+### 生成 GL-BE6500 Release 包
+
+面向 `OpenWrt 23.05-SNAPSHOT / ipq53xx/generic / aarch64_cortex-a53_neon-vfpv4`
+的 Release 包使用静态 musl 发包器，构建机需要 Zig 及 Python：
+
+```powershell
+./scripts/build-release.ps1 -ZigPath zig
+```
+
+它会生成 `dist/gl-wol_1.0.0-1_aarch64_cortex-a53_neon-vfpv4.ipk` 及对应
+`.sha256` 文件。其他 OpenWrt 版本和架构应使用对应 SDK 构建，不应安装这个
+目标专用 Release 包。
+
 ### 在路由器上安装
 
 ```sh

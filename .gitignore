@@ -3,6 +3,8 @@ bin/
 build_dir/
 staging_dir/
 artifacts/
+dist/
+gl-wol-send-*
 *.ipk
 
 # Local deployment and browser tests

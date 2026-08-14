@@ -31,6 +31,15 @@ an explicit ZeroTier or Tailscale address, never a WAN or `0.0.0.0` binding.
 - New release content must be checked with the repository's secret scan before
   it is committed or published.
 
+## Releases
+
+- A prebuilt release `.ipk` is specific to its OpenWrt target ABI. Its filename
+  and release notes must name the tested target.
+- Build the release helper as static `aarch64-linux-musl`, then use
+  `scripts/build-release.ps1`; publish the `.ipk` with a SHA-256 file.
+- Do not upload any router configuration, generated initial password, TLS
+  material, tunnel token, or test capture as a release asset.
+
 ## Validation
 
 Run `make -C tests check` for local source checks, then build with an OpenWrt

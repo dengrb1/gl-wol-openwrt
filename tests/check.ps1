@@ -12,7 +12,9 @@ $required = @(
     'files/etc/init.d/gl-wol-cloudflared',
     'files/usr/sbin/gl-wolctl',
     'files/usr/share/gl-wol/cloudflare-token.env.example',
-    'files/www/cgi-bin/wol'
+    'files/www/cgi-bin/wol',
+    'scripts/build-release.ps1',
+    'scripts/pack-ipk.py'
 )
 foreach ($relative in $required) {
     $path = Join-Path $root $relative
@@ -36,6 +38,14 @@ $source = Get-Content -Raw -LiteralPath (Join-Path $root 'src/wol-send.c')
 foreach ($requiredText in @('SO_BROADCAST', 'SIOCGIFBRDADDR', 'LAN_INTERFACE', 'sendto(')) {
     if (-not $source.Contains($requiredText)) { throw "wol-send.c lacks expected guard: $requiredText" }
 }
+
+$python = Get-Command python -ErrorAction Stop
+& $python.Source -c "import ast, pathlib; ast.parse(pathlib.Path(r'$root/scripts/pack-ipk.py').read_text(encoding='utf-8'))"
+if ($LASTEXITCODE -ne 0) { throw 'IPK packer syntax check failed.' }
+
+$errors = $null
+[System.Management.Automation.Language.Parser]::ParseFile((Join-Path $root 'scripts/build-release.ps1'), [ref]$null, [ref]$errors) | Out-Null
+if ($errors) { throw "Release builder syntax check failed: $($errors.Extent.Text -join ', ')" }
 
 $nativeGcc = Get-Command gcc -ErrorAction SilentlyContinue
 if ($nativeGcc) {
