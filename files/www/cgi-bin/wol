@@ -18,8 +18,10 @@ mkdir -p "$SESSIONS_DIR" "$RATE_DIR" 2>/dev/null || exit 1
 now() { date +%s; }
 
 random_hex() {
-    # 2 hex characters for every requested byte.
-    dd if=/dev/urandom bs=1 count="$1" 2>/dev/null | hexdump -v -e '/1 "%02x"'
+    # 2 hex characters for every requested byte.  Use openssl (always present
+    # via openssl-util) instead of hexdump, which is an optional BusyBox applet
+    # missing on many OpenWrt builds.
+    openssl rand -hex "$1" 2>/dev/null
 }
 
 header() {
@@ -259,9 +261,10 @@ read_body() {
 }
 
 url_decode() {
-    # Input remains data: it is never evaluated by the shell.
-    value="$(printf '%s' "$1" | tr '+' ' ' | sed 's/%/\\x/g')"
-    printf '%b' "$value"
+    # POSIX-safe URL decoder: never relies on printf '%b' interpreting \x,
+    # which only bash/BusyBox implement.  The awk decoder handles +, %XX and
+    # multi-byte UTF-8 and never evaluates input by the shell.
+    printf '%s' "$1" | awk -f /usr/libexec/gl-wol/url_decode.awk
 }
 
 param() {
@@ -427,7 +430,9 @@ handle_login() {
 handle_wake() {
     require_session
     csrf_ok "$(param csrf)" || { render_error_page '无效的请求保护令牌。'; }
-    rate_allow "wake.$SESSION_ID" 20 300 || { render_error_page '唤醒请求过多，请稍后再试。'; }
+    # Bucket keyed by source address (not session) so repeated logins cannot
+    # create fresh session buckets to bypass the wake rate limit.
+    rate_allow 'wake' 20 300 || { render_error_page '唤醒请求过多，请稍后再试。'; }
     mac="$(param mac)"
     valid_mac "$mac" && client_exists "$mac" || { render_error_page '设备不存在或 MAC 地址无效。'; }
     # This helper sends only a UDP broadcast magic packet.  It needs no root

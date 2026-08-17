@@ -14,7 +14,8 @@ $required = @(
     'files/usr/share/gl-wol/cloudflare-token.env.example',
     'files/www/cgi-bin/wol',
     'scripts/build-release.ps1',
-    'scripts/pack-ipk.py'
+    'scripts/pack-ipk.py',
+    'scripts/url_decode.awk'
 )
 foreach ($relative in $required) {
     $path = Join-Path $root $relative

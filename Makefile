@@ -44,6 +44,7 @@ define Package/gl-wol/install
 	$(INSTALL_BIN) $(CURDIR)/files/usr/sbin/gl-wolctl $(1)/usr/sbin/gl-wolctl
 	$(INSTALL_DIR) $(1)/usr/libexec/gl-wol
 	$(INSTALL_BIN) $(PKG_BUILD_DIR)/wol-send $(1)/usr/libexec/gl-wol/wol-send
+	$(INSTALL_DATA) $(CURDIR)/scripts/url_decode.awk $(1)/usr/libexec/gl-wol/url_decode.awk
 	$(INSTALL_DIR) $(1)/www/gl-wol/cgi-bin
 	$(INSTALL_BIN) $(CURDIR)/files/www/cgi-bin/wol $(1)/www/gl-wol/cgi-bin/wol
 endef
