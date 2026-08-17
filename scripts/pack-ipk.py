@@ -65,6 +65,7 @@ def main():
         ("usr/sbin/gl-wolctl", 0o755, "files/usr/sbin/gl-wolctl"),
         ("usr/share/gl-wol/cloudflare-token.env.example", 0o644, "files/usr/share/gl-wol/cloudflare-token.env.example"),
         ("www/gl-wol/cgi-bin/wol", 0o755, "files/www/cgi-bin/wol"),
+        ("usr/libexec/gl-wol/url_decode.awk", 0o644, "scripts/url_decode.awk"),
     ]
     data_entries = [(path, mode, read_source(root, source)) for path, mode, source in source_files]
     data_entries.append(("usr/libexec/gl-wol/wol-send", 0o755, helper.read_bytes()))
